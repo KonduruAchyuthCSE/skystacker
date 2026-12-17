@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sky Stacker</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#19193a">
+<meta name="description" content="Sky Stacker: a one-tap block stacking game with 50 levels and endless mode.">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f4f1ea}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#15161a}}
+:root[data-theme="dark"]{--bg:#15161a}
+html,body{height:100%;margin:0;background:var(--bg);overflow:hidden;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const c = document.getElementById('c'), g = c.getContext('2d');
+let W, H, gw, gx0, bh, baseY;
+function fit() {
+  const d = window.devicePixelRatio || 1;
+  W = c.clientWidth; H = c.clientHeight;
+  c.width = W * d; c.height = H * d;
+  g.setTransform(d, 0, 0, d, 0, 0);
+  gw = Math.min(W, H * 0.6); gx0 = (W - gw) / 2; bh = gw * 0.09; baseY = H * 0.85;
+}
+addEventListener('resize', fit); fit();
+
+const MAX = 50;
+const goalOf = L => Math.min(8 + L * 2, 40);
+let unlocked = 1;
+try { unlocked = Math.min(MAX, +localStorage.getItem('towerstack_level') || 1); } catch (e) {}
+let L = unlocked;
+let starsArr = [];
+try { starsArr = JSON.parse(localStorage.getItem('towerstack_stars') || '[]'); } catch (e) {}
+let scrollY = 0, dragY = null, dragMoved = 0, menuMax = 0;
+let endless = false, endBest = 0;
+try { endBest = +localStorage.getItem('towerstack_endless') || 0; } catch (e) {}
+let state = 'ready', stack, cur, dir, combo, perfects, cam, debris, banner, flash, doneAt = 0;
+const hueOf = n => (n * 12 + L * 30) % 360;
+
+let ac = null;
+function tone(f, d, type, v, delay, to) {
+  const t = ac.currentTime + (delay || 0), o = ac.createOscillator(), gn = ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  if (to) o.frequency.exponentialRampToValueAtTime(to, t + d);
+  gn.gain.setValueAtTime(v, t); gn.gain.exponentialRampToValueAtTime(0.001, t + d);
+  o.connect(gn); gn.connect(ac.destination); o.start(t); o.stop(t + d + 0.02);
+}
+function sfx(k, n) {
+  try {
+    if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
+    if (ac.state === 'suspended') ac.resume();
+    if (k === 'drop') tone(220, 0.12, 'triangle', 0.35, 0, 110);
+    else if (k === 'perfect') tone(520 + Math.min(n, 8) * 70, 0.25, 'sine', 0.35);
+    else if (k === 'level') [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.25, 'square', 0.15, i * 0.1));
+    else if (k === 'over') tone(330, 0.5, 'sawtooth', 0.25, 0, 90);
+  } catch (e) {}
+}
+
+function reset() {
+  if (endless) L = 1;
+  const bw = gw * Math.max(0.28, 0.5 - L * 0.005);
+  stack = [{ x: gx0 + (gw - bw) / 2, w: bw, h: hueOf(0) }];
+  cur = { x: gx0, w: bw };
+  dir = 1; combo = 0; perfects = 0; cam = 0; debris = []; flash = 0; banner = 1.2; state = 'play';
+}
+reset(); goMenu();
+
+function drop() {
+  const top = stack[stack.length - 1], n = stack.length;
+  const left = Math.max(cur.x, top.x), right = Math.min(cur.x + cur.w, top.x + top.w);
+  const overlap = right - left;
+  if (overlap <= 0) {
+    debris.push({ x: cur.x, w: cur.w, y: baseY - n * bh, vy: 0, h: hueOf(n) });
+    state = 'over'; doneAt = performance.now(); sfx('over');
+    if (endless && stack.length - 1 > endBest) { endBest = stack.length - 1; try { localStorage.setItem('towerstack_endless', String(endBest)); } catch (e) {} }
+    return;
+  }
+  let nx = left, nw = overlap;
+  if (Math.abs(cur.x - top.x) < gw * 0.015) {
+    nx = top.x; nw = cur.w; combo++; perfects++; flash = 0.8; sfx('perfect', combo);
+    if (combo >= 3) nw = Math.min(stack[0].w, nw + gw * 0.03);
+  } else {
+    combo = 0; sfx('drop');
+    const cutX = cur.x < top.x ? cur.x : right;
+    debris.push({ x: cutX, w: cur.w - overlap, y: baseY - n * bh, vy: 0, h: hueOf(n) });
+  }
+  stack.push({ x: nx, w: nw, h: hueOf(n) });
+  cur = { x: dir > 0 ? gx0 : gx0 + gw - nw, w: nw };
+  if (endless) {
+    const nl = 1 + Math.floor((stack.length - 1) / 10);
+    if (nl > L) { L = nl; banner = 1.2; sfx('level'); }
+  } else if (stack.length - 1 >= goalOf(L)) {
+    state = L >= MAX ? 'finale' : 'complete'; doneAt = performance.now(); sfx('level');
+    if (L >= MAX) [1, 2, 3].forEach(k => setTimeout(() => sfx('level'), k * 450));
+    unlocked = Math.max(unlocked, Math.min(MAX, L + 1));
+    const rr = perfects / goalOf(L), st = rr >= 0.85 ? 3 : rr >= 0.55 ? 2 : 1;
+    starsArr[L] = Math.max(starsArr[L] || 0, st);
+    try { localStorage.setItem('towerstack_level', String(unlocked)); localStorage.setItem('towerstack_stars', JSON.stringify(starsArr)); } catch (e) {}
+  }
+}
+
+function update(dt) {
+  const n = stack.length - 1;
+  if (state === 'play') {
+    const sp = gw * Math.min(0.65 + L * 0.03 + n * 0.008, 1.8);
+    cur.x += dir * sp * dt;
+    if (cur.x + cur.w > gx0 + gw) { cur.x = gx0 + gw - cur.w; dir = -1; }
+    if (cur.x < gx0) { cur.x = gx0; dir = 1; }
+  }
+  const target = Math.max(0, stack.length - 6) * bh;
+  cam += (target - cam) * Math.min(1, dt * 6);
+  for (const d of debris) { d.vy += gw * 3 * dt; d.y += d.vy * dt; }
+  debris = debris.filter(d => d.y + cam < H + bh);
+  if (banner > 0) banner -= dt;
+  if (flash > 0) flash -= dt;
+}
+
+function text(t, x, y, size, color) {
+  g.font = 'bold ' + size + 'px system-ui, sans-serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.lineWidth = 4; g.strokeStyle = 'rgba(0,0,0,0.35)'; g.strokeText(t, x, y);
+  g.fillStyle = color; g.fillText(t, x, y);
+}
+
+const rnd = i => { const s = Math.sin(i * 12.9898) * 43758.5453; return s - Math.floor(s); };
+const THEMES = [
+  { s: ['#4facfe', '#c9efff'], sun: ['#fff6b0', 0.2, 0.18], cl: 1, sk: '#3b6fa0' },
+  { s: ['#ff6a88', '#ffe29a'], sun: ['#fff1b8', 0.5, 0.62], cl: 1, sk: '#7a2f5a' },
+  { s: ['#0b1026', '#2e3a8c'], sun: ['#f3f1da', 0.75, 0.15], st: 1, sk: '#05070f' },
+  { s: ['#12002b', '#ff2e93'], sun: ['#9d4dff', 0.3, 0.3], st: 1, sk: '#1a0a33' },
+  { s: ['#89f7fe', '#66a6ff'], sun: ['#fffbd0', 0.8, 0.15], cl: 1, wave: 1, sk: '#2f6f9f' }
+];
+function circ(x, y, r) { g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); }
+function drawBg() {
+  const T = THEMES[(L - 1) % 5], tm = performance.now() / 1000;
+  const gr = g.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, T.s[0]); gr.addColorStop(1, T.s[1]);
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  if (T.st) {
+    g.fillStyle = '#fff';
+    for (let i = 0; i < 70; i++) {
+      g.globalAlpha = 0.4 + 0.6 * Math.abs(Math.sin(tm * 1.5 + i));
+      g.fillRect(rnd(i) * W, (rnd(i + 99) * H * 0.85 + cam * 0.05) % H, 2, 2);
+    }
+    g.globalAlpha = 1;
+  }
+  const sx = T.sun[1] * W, sy = T.sun[2] * H + cam * 0.08, r = gw * 0.13;
+  const gl = g.createRadialGradient(sx, sy, r * 0.3, sx, sy, r * 2.4);
+  gl.addColorStop(0, T.sun[0]); gl.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gl; circ(sx, sy, r * 2.4);
+  g.fillStyle = T.sun[0]; circ(sx, sy, r);
+  if (T.cl) {
+    g.fillStyle = 'rgba(255,255,255,0.75)';
+    for (let i = 0; i < 5; i++) {
+      const x = ((rnd(i + 5) * W + tm * (8 + i * 4)) % (W + 240)) - 120, y = H * (0.1 + i * 0.12) + cam * 0.1, s = gw * (0.06 + rnd(i) * 0.04);
+      circ(x, y, s); circ(x + s, y - s * 0.4, s * 1.2); circ(x + s * 2, y, s);
+    }
+  }
+  g.fillStyle = T.sk;
+  const base = H * 0.88 + cam * 0.25;
+  for (let i = 0; i < 14; i++) {
+    const bw = W / 10 + rnd(i + 20) * 20, bhh = H * (0.08 + rnd(i + 40) * 0.16);
+    g.fillRect(i * (W / 12) - 10, base - bhh, bw, bhh + H);
+  }
+  if (T.wave) {
+    g.fillStyle = 'rgba(0,90,200,0.6)'; g.beginPath(); g.moveTo(0, H + 400);
+    for (let x = 0; x <= W; x += 10) g.lineTo(x, base - 10 + Math.sin(x / 40 + tm * 2) * 6);
+    g.lineTo(W, H + 400); g.fill();
+  }
+}
+
+const TH = [
+  { s: ['#4facfe', '#c9efff'], sun: ['#fff6b0', 0.2, 0.18], land: 'city', col: '#3b6fa0', cl: 1 },
+  { s: ['#ff6a88', '#ffe29a'], sun: ['#fff1b8', 0.5, 0.62], land: 'city', col: '#7a2f5a', cl: 1 },
+  { s: ['#0b1026', '#2e3a8c'], sun: ['#f3f1da', 0.75, 0.15], land: 'city', col: '#05070f', st: 1 },
+  { s: ['#12002b', '#ff2e93'], sun: ['#9d4dff', 0.3, 0.3], land: 'city', col: '#1a0a33', st: 1 },
+  { s: ['#89f7fe', '#66a6ff'], sun: ['#fffbd0', 0.8, 0.15], land: 'wave', col: '#2f6f9f', cl: 1 },
+  { s: ['#a1c4fd', '#eaf4ff'], sun: ['#ffffff', 0.7, 0.2], land: 'mtn', col: '#5b7aa8', cap: 1, fx: 'snow', cl: 1 },
+  { s: ['#ffdde1', '#f7a8b8'], sun: ['#fff5f5', 0.25, 0.25], land: 'mtn', col: '#b5657c', fx: 'petal' },
+  { s: ['#02111b', '#0e5a5e'], sun: ['#e8fff5', 0.8, 0.12], land: 'mtn', col: '#031a1f', st: 1, fx: 'aurora' },
+  { s: ['#f7971e', '#ffe27a'], sun: ['#fff3c4', 0.5, 0.55], land: 'dunes', col: '#b5651d' },
+  { s: ['#1a0000', '#c0392b'], sun: ['#ffb347', 0.5, 0.7], land: 'mtn', col: '#240606', fx: 'ember' }
+];
+function drawBg2() {
+  const T = TH[(L - 1) % 10], tm = performance.now() / 1000;
+  const gr = g.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, T.s[0]); gr.addColorStop(1, T.s[1]);
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  if (T.st) {
+    g.fillStyle = '#fff';
+    for (let i = 0; i < 70; i++) {
+      g.globalAlpha = 0.4 + 0.6 * Math.abs(Math.sin(tm * 1.5 + i));
+      g.fillRect(rnd(i) * W, (rnd(i + 99) * H * 0.85 + cam * 0.05) % H, 2, 2);
+    }
+    g.globalAlpha = 1;
+  }
+  if (T.fx === 'aurora') {
+    const ac2 = ['rgba(80,255,160,0.18)', 'rgba(120,120,255,0.16)', 'rgba(80,255,220,0.14)'];
+    for (let k = 0; k < 3; k++) {
+      g.fillStyle = ac2[k]; g.beginPath(); g.moveTo(0, 0);
+      for (let x = 0; x <= W; x += 12) g.lineTo(x, H * (0.18 + k * 0.08) + Math.sin(x / 70 + tm * 0.8 + k * 2) * 26 + cam * 0.05);
+      g.lineTo(W, 0); g.fill();
+    }
+  }
+  const sx = T.sun[1] * W, sy = T.sun[2] * H + cam * 0.08, r = gw * 0.13;
+  const gl = g.createRadialGradient(sx, sy, r * 0.3, sx, sy, r * 2.4);
+  gl.addColorStop(0, T.sun[0]); gl.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gl; circ(sx, sy, r * 2.4);
+  g.fillStyle = T.sun[0]; circ(sx, sy, r);
+  if (T.cl) {
+    g.fillStyle = 'rgba(255,255,255,0.75)';
+    for (let i = 0; i < 5; i++) {
+      const x = ((rnd(i + 5) * W + tm * (8 + i * 4)) % (W + 240)) - 120, y = H * (0.1 + i * 0.12) + cam * 0.1, s = gw * (0.06 + rnd(i) * 0.04);
+      circ(x, y, s); circ(x + s, y - s * 0.4, s * 1.2); circ(x + s * 2, y, s);
+    }
+  }
+  const base = H * 0.88 + cam * 0.25;
+  g.fillStyle = T.col;
+  if (T.land === 'city') {
+    for (let i = 0; i < 14; i++) {
+      const bw = W / 10 + rnd(i + 20) * 20, bhh = H * (0.08 + rnd(i + 40) * 0.16);
+      g.fillRect(i * (W / 12) - 10, base - bhh, bw, bhh + H);
+    }
+  } else if (T.land === 'mtn') {
+    g.fillRect(0, base + H * 0.02, W, H * 2);
+    for (let i = 0; i < 5; i++) {
+      const mx = i * W / 4 - W * 0.1 + rnd(i + 7) * 40, mh = H * (0.14 + rnd(i + 3) * 0.14), mw = W * 0.34;
+      g.fillStyle = T.col; g.beginPath(); g.moveTo(mx - mw, base + H * 0.2); g.lineTo(mx, base - mh); g.lineTo(mx + mw, base + H * 0.2); g.fill();
+      if (T.cap) {
+        g.fillStyle = 'rgba(255,255,255,0.92)'; g.beginPath();
+        g.moveTo(mx - mw * 0.22, base - mh * 0.78); g.lineTo(mx, base - mh); g.lineTo(mx + mw * 0.22, base - mh * 0.78);
+        g.lineTo(mx + mw * 0.08, base - mh * 0.84); g.lineTo(mx - mw * 0.05, base - mh * 0.76); g.fill();
+      }
+    }
+  } else if (T.land === 'dunes') {
+    for (let k = 0; k < 2; k++) {
+      g.fillStyle = k ? 'rgba(110,55,10,0.55)' : T.col; g.beginPath(); g.moveTo(0, H + 400);
+      for (let x = 0; x <= W; x += 10) g.lineTo(x, base - H * 0.05 + k * H * 0.04 + Math.sin(x / 90 + 1 + k * 2) * H * 0.04);
+      g.lineTo(W, H + 400); g.fill();
+    }
+  } else if (T.land === 'wave') {
+    g.fillStyle = 'rgba(0,90,200,0.6)'; g.beginPath(); g.moveTo(0, H + 400);
+    for (let x = 0; x <= W; x += 10) g.lineTo(x, base - 10 + Math.sin(x / 40 + tm * 2) * 6);
+    g.lineTo(W, H + 400); g.fill();
+  }
+  if (T.fx === 'snow' || T.fx === 'petal' || T.fx === 'ember') {
+    g.fillStyle = T.fx === 'snow' ? 'rgba(255,255,255,0.85)' : T.fx === 'petal' ? 'rgba(255,150,175,0.9)' : 'rgba(255,150,40,0.9)';
+    for (let i = 0; i < 40; i++) {
+      const sp = T.fx === 'ember' ? -(20 + rnd(i) * 40) : 25 + rnd(i) * 40;
+      const x = (rnd(i + 1) * W + Math.sin(tm + i) * 20 + W) % W;
+      let y = (rnd(i + 2) * H + tm * sp) % H; if (y < 0) y += H;
+      circ(x, y, 1.5 + rnd(i + 3) * 2.5);
+    }
+  }
+}
+
+function block(x, y, w, h) {
+  g.fillStyle = 'hsl(' + h + ',70%,55%)'; g.fillRect(x, y, w, bh - 2);
+  g.fillStyle = 'rgba(255,255,255,0.25)'; g.fillRect(x, y, w, 4);
+}
+
+function draw() {
+  drawBg2();
+  if (state === 'menu') { g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(0, 0, W, H); drawMenu(); drawPill(); return; }
+  stack.forEach((b, i) => { const y = baseY - i * bh + cam; if (y < H && y > -bh) block(b.x, y, b.w, b.h); });
+  for (const d of debris) block(d.x, d.y + cam, d.w, d.h);
+  if (state === 'play') block(cur.x, baseY - stack.length * bh + cam, cur.w, hueOf(stack.length));
+  const n = stack.length - 1, goal = goalOf(L);
+  if (state !== 'menu') {
+    text('☰ Levels', 52, 24, 16, '#ffffff');
+    if (endless) { text('Endless', W / 2, 40, 22, '#ffffff'); text(String(n), W / 2, 90, 52, '#ffffff'); text('Best: ' + endBest, W / 2, 130, 16, '#fff3a0'); } else {
+    text('Level ' + L, W / 2, 46, 34, '#ffffff');
+    text(n + ' / ' + goal, W / 2, 84, 18, '#ffffff');
+    g.fillStyle = 'rgba(0,0,0,0.3)'; g.fillRect(W / 2 - gw * 0.3, 102, gw * 0.6, 8);
+    g.fillStyle = '#fff3a0'; g.fillRect(W / 2 - gw * 0.3, 102, gw * 0.6 * Math.min(1, n / goal), 8); }
+  }
+  if (state === 'play') {
+    if (flash > 0) text('Perfect! x' + combo, W / 2, H * 0.3, 30, '#fff3a0');
+    if (banner > 0) text(endless ? 'Level ' + L + '!' : 'Stack ' + goal + ' blocks!', W / 2, H * 0.4, 30, '#ffffff');
+  }
+  if (state === 'ready') {
+    g.fillStyle = 'rgba(0,0,0,0.4)'; g.fillRect(0, 0, W, H);
+    text('Sky Stacker', W / 2, H * 0.3, 44, '#ffffff');
+    text('Tap to drop the block', W / 2, H * 0.4, 20, '#ffffff');
+    text('Perfect drops give combo bonus', W / 2, H * 0.46, 16, '#ffffff');
+    text('Tap to play Level ' + unlocked, W / 2, H * 0.56, 26, '#fff3a0');
+  }
+  if (state === 'complete') {
+    g.fillStyle = 'rgba(0,0,0,0.5)'; g.fillRect(0, 0, W, H);
+    const r = perfects / goal, stars = r >= 0.85 ? 3 : r >= 0.55 ? 2 : 1;
+    text(L >= MAX ? 'All levels done!' : 'Level ' + L + ' Complete!', W / 2, H * 0.32, 38, '#fff3a0');
+    text('\u2605'.repeat(stars) + '\u2606'.repeat(3 - stars), W / 2, H * 0.42, 52, '#ffd84d');
+    text('Perfect drops: ' + perfects + ' / ' + goal, W / 2, H * 0.5, 18, '#ffffff');
+    text('3 stars need 85% perfect drops', W / 2, H * 0.54, 14, '#ffffff');
+    text(L >= MAX ? 'Tap for level list' : 'Level ' + (L + 1) + ' unlocked! 🔓', W / 2, H * 0.6, 24, '#ffffff');
+    text('Tap to continue', W / 2, H * 0.66, 18, '#ffffff');
+  }
+  if (state === 'finale') {
+    g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(0, 0, W, H);
+    const t2 = performance.now() / 1000;
+    for (let i = 0; i < 60; i++) {
+      g.fillStyle = 'hsl(' + ((i * 47) % 360) + ',90%,60%)';
+      g.fillRect((rnd(i) * W + Math.sin(t2 * 2 + i) * 30 + W) % W, (rnd(i + 50) * H + t2 * (60 + rnd(i + 9) * 80)) % H, 6, 10);
+    }
+    text('🏆', W / 2, H * 0.24, 64, '#ffffff');
+    text('Champion!', W / 2, H * 0.34, 44, '#fff3a0');
+    text('All ' + MAX + ' levels completed', W / 2, H * 0.43, 22, '#ffffff');
+    text('Total stars: ' + starsArr.reduce((a, b) => a + (b || 0), 0) + ' / ' + MAX * 3, W / 2, H * 0.5, 22, '#ffd84d');
+    text('Tap for level list', W / 2, H * 0.62, 22, '#ffffff');
+  }
+  if (state === 'over') {
+    g.fillStyle = 'rgba(0,0,0,0.55)'; g.fillRect(0, 0, W, H);
+    text('Game over', W / 2, H * 0.34, 40, '#ff8a8a');
+    text(endless ? 'Score: ' + n + '   Best: ' + endBest : 'Level ' + L + ': ' + n + ' / ' + goal, W / 2, H * 0.44, 22, '#ffffff');
+    text('Tap to retry', W / 2, H * 0.56, 26, '#ffffff');
+  }
+}
+
+function menuLayout(i) {
+  const cols = 5, pad = gw * 0.05, cell = (gw - pad * 2) / cols, sz = cell * 0.82;
+  return { x: gx0 + pad + ((i - 1) % cols) * cell + (cell - sz) / 2, y: 130 + Math.floor((i - 1) / cols) * cell - scrollY, s: sz };
+}
+function goMenu() {
+  const cell = gw * 0.9 / 5;
+  menuMax = Math.max(0, 130 + 10 * cell + 30 - H);
+  scrollY = Math.max(0, Math.min(menuMax, 130 + Math.floor((unlocked - 1) / 5) * cell - H * 0.4));
+  state = 'menu';
+}
+function startEndless() { endless = true; L = 1; reset(); }
+function drawPill() {
+  g.fillStyle = 'rgb(25,25,50)'; g.fillRect(0, 0, W, 134);
+  text('Sky Stacker', W / 2, 32, 30, '#ffffff');
+  const ts = starsArr.reduce((a, b) => a + (b || 0), 0);
+  text((starsArr[MAX] ? '🏆 ' : '') + ts + ' / ' + MAX * 3 + ' ★', W / 2, 62, 15, '#fff3a0');
+  g.fillStyle = '#ff9f1c'; g.beginPath(); g.roundRect(W / 2 - gw * 0.3, 80, gw * 0.6, 40, 20); g.fill();
+  text('♾️ Endless   Best ' + endBest, W / 2, 101, 16, '#ffffff');
+}
+function menuTap(x, y) {
+  if (y >= 80 && y <= 120 && Math.abs(x - W / 2) < gw * 0.3) { startEndless(); return; }
+  if (y < 134) return;
+  for (let i = 1; i <= unlocked; i++) {
+    const p = menuLayout(i);
+    if (x >= p.x && x <= p.x + p.s && y >= p.y && y <= p.y + p.s) { endless = false; L = i; reset(); return; }
+  }
+}
+function drawMenu() {
+  const cell = gw * 0.9 / 5;
+  menuMax = Math.max(0, 130 + 10 * cell + 30 - H);
+  text('Sky Stacker', W / 2, 50, 36, '#ffffff');
+  text('Choose a level   ' + starsArr.reduce((a, b) => a + (b || 0), 0) + ' / ' + MAX * 3 + ' ★', W / 2, 90, 16, '#ffffff');
+  if (starsArr[MAX]) text('🏆 All levels completed!', W / 2, 112, 14, '#fff3a0');
+  for (let i = 1; i <= MAX; i++) {
+    const p = menuLayout(i);
+    if (p.y > H || p.y + p.s < 108) continue;
+    const open = i <= unlocked;
+    g.fillStyle = open ? (i === unlocked ? '#ffd84d' : 'rgba(255,255,255,0.92)') : 'rgba(0,0,0,0.4)';
+    g.beginPath(); g.roundRect(p.x, p.y, p.s, p.s, p.s * 0.2); g.fill();
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    if (open) {
+      g.fillStyle = '#2b2d42'; g.font = 'bold ' + p.s * 0.4 + 'px system-ui, sans-serif';
+      g.fillText(String(i), p.x + p.s / 2, p.y + p.s * 0.42);
+      const st = starsArr[i] || 0;
+      g.fillStyle = '#d99a00'; g.font = p.s * 0.2 + 'px system-ui, sans-serif';
+      g.fillText('★'.repeat(st) + '☆'.repeat(3 - st), p.x + p.s / 2, p.y + p.s * 0.8);
+    } else {
+      g.fillStyle = '#ffffff'; g.font = p.s * 0.42 + 'px serif';
+      g.fillText('🔒', p.x + p.s / 2, p.y + p.s / 2);
+    }
+  }
+}
+function press() {
+  if (state === 'menu') return;
+  if (state === 'over') { if (performance.now() - doneAt > 250) reset(); return; }
+  if (state === 'finale') { if (performance.now() - doneAt > 1500) goMenu(); return; }
+  if (state === 'complete') { if (performance.now() - doneAt > 500) goMenu(); return; }
+  drop();
+}
+c.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (state === 'menu') { dragY = e.clientY; dragMoved = 0; return; }
+  if (e.clientY < 70 && e.clientX < 110) { goMenu(); return; }
+  press();
+});
+c.addEventListener('pointermove', e => {
+  if (state !== 'menu' || dragY === null) return;
+  const dy = e.clientY - dragY; dragY = e.clientY; dragMoved += Math.abs(dy);
+  scrollY = Math.max(0, Math.min(menuMax, scrollY - dy));
+});
+c.addEventListener('pointerup', e => {
+  if (state !== 'menu' || dragY === null) return;
+  dragY = null;
+  if (dragMoved < 10) menuTap(e.clientX, e.clientY);
+});
+c.addEventListener('pointercancel', () => { dragY = null; });
+addEventListener('keydown', e => { if (e.key === ' ' || e.key === 'Enter' || e.key === 'ArrowDown') press(); });
+
+let last = performance.now();
+function loop(t) {
+  const dt = Math.min(0.05, (t - last) / 1000); last = t;
+  update(dt); draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+if ('serviceWorker' in navigator) { navigator.serviceWorker.register('sw.js').catch(function () {}); }
+</script>
+</body>
+</html>
